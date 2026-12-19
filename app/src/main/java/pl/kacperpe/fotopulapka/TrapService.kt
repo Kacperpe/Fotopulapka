@@ -10,7 +10,9 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.net.Uri
 import android.os.Build
+import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
@@ -28,7 +30,7 @@ import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.video.FallbackStrategy
-import androidx.camera.video.MediaStoreOutputOptions
+import androidx.camera.video.FileOutputOptions
 import androidx.camera.video.Quality
 import androidx.camera.video.QualitySelector
 import androidx.camera.video.Recorder
@@ -39,9 +41,11 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleService
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import kotlin.math.max
 
@@ -57,9 +61,10 @@ class TrapService : LifecycleService() {
         @Volatile var torchOnRecord = false
 
         const val ARM_DELAY_MS = 15_000L
-        private const val POST_ROLL_MS = 8_000L
-        private const val MIN_CLIP_MS = 5_000L
-        private const val MAX_CLIP_MS = 90_000L
+        private const val SEG_MS = 10_000L          // długość segmentu bufora (przed ruchem: 10–20 s)
+        private const val POST_ROLL_MS = 20_000L    // ile czekamy po ostatnim ruchu
+        private const val MAX_EVENT_MS = 180_000L   // maks. długość jednego zdarzenia
+        private val ioExecutor: ExecutorService = Executors.newSingleThreadExecutor()
         private const val CHANNEL = "trap"
         private const val NOTIF_ID = 1
 
@@ -83,8 +88,20 @@ class TrapService : LifecycleService() {
     private var wakeLock: PowerManager.WakeLock? = null
     private var orientationListener: OrientationEventListener? = null
 
-    private var activeRecording: Recording? = null
-    private var recStart = 0L
+    private class Segment(val file: File) {
+        var recording: Recording? = null
+        var startMs = 0L
+        var finalized = false
+        var valid = false
+        var discard = false
+        var onFinalized: (() -> Unit)? = null
+    }
+
+    private val segs = ArrayList<Segment>()
+    private var cur: Segment? = null
+    @Volatile private var eventActive = false
+    private var eventStart = 0L
+    private var eventWall = 0L
     private var lastMotion = 0L
     private var frameNo = 0
     private var consecutive = 0
@@ -94,8 +111,7 @@ class TrapService : LifecycleService() {
     @Volatile private var ignoreUntil = 0L
     @Volatile private var liveScore = 0
     @Volatile private var cameraReady = false
-    @Volatile private var recording = false
-    @Volatile private var recordingSeconds = 0
+    @Volatile private var eventSeconds = 0
     @Volatile private var lastError: String? = null
 
     private val ticker = object : Runnable {
@@ -109,6 +125,9 @@ class TrapService : LifecycleService() {
         super.onCreate()
         instance = this
         createChannel()
+        cacheDir.listFiles()?.forEach {
+            if (it.name.startsWith("seg_") || it.name.startsWith("clip_")) it.delete()
+        }
 
         var type = 0
         if (Build.VERSION.SDK_INT >= 30) {
@@ -154,8 +173,13 @@ class TrapService : LifecycleService() {
 
     override fun onDestroy() {
         handler.removeCallbacks(ticker)
-        try { activeRecording?.stop() } catch (_: Exception) {}
-        activeRecording = null
+        if (eventActive) {
+            finishEvent(false)
+        } else {
+            try { cur?.recording?.stop() } catch (_: Exception) {}
+            cur = null
+            discardSegs()
+        }
         setTorch(false)
         orientationListener?.disable()
         try { provider?.unbindAll() } catch (_: Exception) {}
@@ -171,12 +195,20 @@ class TrapService : LifecycleService() {
 
     fun arm() {
         consecutive = 0
+        lastError = null
         armedAt = SystemClock.elapsedRealtime() + ARM_DELAY_MS
     }
 
     fun disarm() {
+        val wasEvent = eventActive
         armedAt = 0L
-        try { activeRecording?.stop() } catch (_: Exception) {}
+        if (wasEvent) {
+            finishEvent(false)
+        } else {
+            try { cur?.recording?.stop() } catch (_: Exception) {}
+            cur = null
+            discardSegs()
+        }
     }
 
     fun attachPreview(provider: Preview.SurfaceProvider) {
@@ -192,12 +224,12 @@ class TrapService : LifecycleService() {
     fun statusText(): String {
         lastError?.let { return it }
         if (!cameraReady) return "Uruchamiam kamerę…"
-        if (recording) return "● NAGRYWAM ${recordingSeconds}s"
+        if (eventActive) return "● RUCH – zapisuję zdarzenie ${eventSeconds}s"
         val a = armedAt
         val now = SystemClock.elapsedRealtime()
         if (a == 0L) return "Rozbrojona – ustaw kadr (ruch: $liveScore)"
         if (now < a) return "Uzbrajam za ${(a - now) / 1000 + 1} s – wyjdź z kadru"
-        return "Czuwam (ruch: $liveScore)"
+        return "Czuwam, nagrywam bufor (ruch: $liveScore)"
     }
 
     // ---------- kamera ----------
@@ -213,10 +245,11 @@ class TrapService : LifecycleService() {
                 val recorder = Recorder.Builder()
                     .setQualitySelector(
                         QualitySelector.from(
-                            Quality.FHD,
-                            FallbackStrategy.lowerQualityOrHigherThan(Quality.FHD)
+                            Quality.HD,
+                            FallbackStrategy.lowerQualityOrHigherThan(Quality.HD)
                         )
                     )
+                    .setTargetVideoEncodingBitRate(4_000_000)
                     .build()
                 val vc = VideoCapture.withOutput(recorder)
                 val analysis = ImageAnalysis.Builder()
@@ -271,62 +304,136 @@ class TrapService : LifecycleService() {
         }
     }
 
-    // ---------- nagrywanie ----------
+    // ---------- nagrywanie ciągłe (bufor segmentów) ----------
 
     private fun onMotion() {
-        if (armedAt == 0L) return
-        lastMotion = SystemClock.elapsedRealtime()
-        if (activeRecording == null) startRecording()
+        val now = SystemClock.elapsedRealtime()
+        if (armedAt == 0L || now < armedAt) return
+        lastMotion = now
+        if (!eventActive && cur != null) {
+            eventActive = true
+            eventStart = now
+            eventWall = System.currentTimeMillis()
+            eventSeconds = 0
+            if (torchOnRecord) {
+                setTorch(true)
+                ignoreUntil = now + 2000
+            }
+        }
     }
 
     @SuppressLint("MissingPermission")
-    private fun startRecording() {
+    private fun startSegment() {
         val vc = videoCapture ?: return
-        val now = SystemClock.elapsedRealtime()
-        if (torchOnRecord) {
-            setTorch(true)
-            ignoreUntil = now + 2000
-        }
-        val name = "mysz_" + SimpleDateFormat("yyyy-MM-dd_HH-mm-ss", Locale.US).format(Date())
-        val cv = ContentValues().apply {
-            put(MediaStore.Video.Media.DISPLAY_NAME, name)
-            put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
-            if (Build.VERSION.SDK_INT > Build.VERSION_CODES.P) {
-                put(MediaStore.Video.Media.RELATIVE_PATH, "Movies/Fotopulapka")
-            }
-        }
-        val opts = MediaStoreOutputOptions.Builder(contentResolver, MediaStore.Video.Media.EXTERNAL_CONTENT_URI)
-            .setContentValues(cv)
-            .build()
+        val f = File(cacheDir, "seg_${System.currentTimeMillis()}.mp4")
+        val seg = Segment(f)
         try {
-            var pending = vc.output.prepareRecording(this, opts)
+            var pending = vc.output.prepareRecording(this, FileOutputOptions.Builder(f).build())
             if (hasPerm(Manifest.permission.RECORD_AUDIO)) pending = pending.withAudioEnabled()
-            recStart = now
-            lastMotion = now
-            recordingSeconds = 0
-            recording = true
-            activeRecording = pending.start(ContextCompat.getMainExecutor(this)) { ev ->
-                if (ev is VideoRecordEvent.Finalize) onRecordingFinished(ev)
+            seg.startMs = SystemClock.elapsedRealtime()
+            seg.recording = pending.start(ContextCompat.getMainExecutor(this)) { ev ->
+                if (ev is VideoRecordEvent.Finalize) onSegmentFinalized(seg, ev)
             }
+            cur = seg
+            segs.add(seg)
         } catch (e: Exception) {
-            recording = false
-            activeRecording = null
-            setTorch(false)
             lastError = "Błąd nagrywania: ${e.message}"
         }
     }
 
-    private fun onRecordingFinished(ev: VideoRecordEvent.Finalize) {
-        activeRecording = null
-        recording = false
+    private fun onSegmentFinalized(seg: Segment, ev: VideoRecordEvent.Finalize) {
+        seg.finalized = true
+        seg.valid = seg.file.exists() && seg.file.length() > 2048 &&
+            (!ev.hasError() || ev.error == VideoRecordEvent.Finalize.ERROR_SOURCE_INACTIVE)
+        if (seg.discard || !seg.valid) seg.file.delete()
+        val cb = seg.onFinalized
+        seg.onFinalized = null
+        cb?.invoke()
+    }
+
+    private fun rotateSegment() {
+        val old = cur ?: return
+        try { old.recording?.stop() } catch (_: Exception) {}
+        cur = null
+        startSegment()
+        while (segs.size > 2) discardSeg(segs.removeAt(0))
+    }
+
+    private fun discardSeg(s: Segment) {
+        s.discard = true
+        if (s.finalized) s.file.delete()
+    }
+
+    private fun discardSegs() {
+        for (s in segs) discardSeg(s)
+        segs.clear()
+    }
+
+    /** Kończy zdarzenie: skleja poprzedni segment + segment ze zdarzeniem i zapisuje do Galerii. */
+    private fun finishEvent(restart: Boolean) {
+        val last = cur
+        val list = ArrayList(segs)
+        val wall = eventWall
+        eventActive = false
+        eventSeconds = 0
         setTorch(false)
         ignoreUntil = SystemClock.elapsedRealtime() + 2500
-        val sec = ((SystemClock.elapsedRealtime() - recStart) / 1000).toInt()
-        if (!ev.hasError()) {
-            EventLog.add(this, ev.outputResults.outputUri.toString(), System.currentTimeMillis(), sec)
-        } else if (ev.error != VideoRecordEvent.Finalize.ERROR_NO_VALID_DATA) {
-            lastError = "Błąd zapisu nagrania (kod ${ev.error})"
+        segs.clear()
+        cur = null
+        if (last != null) {
+            try { last.recording?.stop() } catch (_: Exception) {}
+            last.onFinalized = { mergeAsync(list, wall) }
+            if (last.finalized) {
+                val cb = last.onFinalized
+                last.onFinalized = null
+                cb?.invoke()
+            }
         }
+        if (restart && armedAt != 0L) startSegment()
+    }
+
+    private fun mergeAsync(list: List<Segment>, wall: Long) {
+        val files = list.filter { it.valid }.map { it.file }
+        val app = applicationContext
+        ioExecutor.execute {
+            val out = File(app.cacheDir, "clip_$wall.mp4")
+            try {
+                if (files.isEmpty()) return@execute
+                val durUs = ClipMerger.merge(files, out)
+                val uri = saveToGallery(app, out, wall)
+                if (uri != null) EventLog.add(app, uri.toString(), wall, (durUs / 1_000_000).toInt())
+            } catch (e: Exception) {
+                lastError = "Błąd składania klipu: ${e.message}"
+            } finally {
+                files.forEach { it.delete() }
+                out.delete()
+            }
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun saveToGallery(ctx: Context, file: File, timeMs: Long): Uri? {
+        val name = "mysz_" + SimpleDateFormat("yyyy-MM-dd_HH-mm-ss", Locale.US).format(Date(timeMs))
+        val cv = ContentValues().apply {
+            put(MediaStore.Video.Media.DISPLAY_NAME, "$name.mp4")
+            put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
+            if (Build.VERSION.SDK_INT >= 29) {
+                put(MediaStore.Video.Media.RELATIVE_PATH, "Movies/Fotopulapka")
+                put(MediaStore.Video.Media.IS_PENDING, 1)
+            } else {
+                val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES), "Fotopulapka")
+                dir.mkdirs()
+                put(MediaStore.Video.Media.DATA, File(dir, "$name.mp4").absolutePath)
+            }
+        }
+        val resolver = ctx.contentResolver
+        val uri = resolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, cv) ?: return null
+        resolver.openOutputStream(uri)?.use { o -> file.inputStream().use { it.copyTo(o) } }
+        if (Build.VERSION.SDK_INT >= 29) {
+            val done = ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }
+            resolver.update(uri, done, null, null)
+        }
+        return uri
     }
 
     private fun setTorch(on: Boolean) {
@@ -337,12 +444,16 @@ class TrapService : LifecycleService() {
 
     private fun tick() {
         val now = SystemClock.elapsedRealtime()
-        val ac = activeRecording
-        if (ac != null) {
-            recordingSeconds = ((now - recStart) / 1000).toInt()
-            val quiet = now - lastMotion > POST_ROLL_MS
-            if ((quiet && now - recStart > MIN_CLIP_MS) || now - recStart > MAX_CLIP_MS) {
-                try { ac.stop() } catch (_: Exception) {}
+        if (armedAt != 0L && cameraReady) {
+            if (cur == null) startSegment()
+            val c = cur
+            if (c != null) {
+                if (eventActive) {
+                    eventSeconds = ((now - eventStart) / 1000).toInt()
+                    if (now - lastMotion > POST_ROLL_MS || now - eventStart > MAX_EVENT_MS) finishEvent(true)
+                } else if (now - c.startMs >= SEG_MS) {
+                    rotateSegment()
+                }
             }
         }
         val text = statusText() + " • klipów: ${EventLog.all(this).size}"
