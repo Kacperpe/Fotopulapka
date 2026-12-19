@@ -11,6 +11,8 @@ import java.util.concurrent.Executors
  */
 object Notifier {
     const val TOPIC = "fotopulapka-kp-4fc2db07147f037c"
+    /** Kanał sterujący: strona wysyła tu "watch", gdy ktoś ją ogląda. */
+    const val CTRL_TOPIC = TOPIC + "-ctl"
     private val exec = Executors.newSingleThreadExecutor()
 
     fun send(type: String, msg: String, extra: String = "") {
@@ -68,6 +70,38 @@ object Notifier {
             }
             // zdjęcie się nie wysłało – wyślij chociaż sam tekst
             send(type, msg, extra)
+        }
+    }
+
+    /** Nasłuch kanału sterującego (strumień JSON ntfy). Woła [onWatch] przy każdym pingu ze strony. */
+    class ControlListener(private val onWatch: () -> Unit) {
+        @Volatile private var running = true
+        @Volatile private var conn: HttpURLConnection? = null
+        private val thread = Thread {
+            while (running) {
+                try {
+                    val c = URL("https://ntfy.sh/$CTRL_TOPIC/json").openConnection() as HttpURLConnection
+                    conn = c
+                    c.connectTimeout = 15_000
+                    c.readTimeout = 120_000   // ntfy wysyła keepalive co ~45 s
+                    c.inputStream.bufferedReader().use { r ->
+                        while (running) {
+                            val line = r.readLine() ?: break
+                            if (line.contains("\"event\":\"message\"")) onWatch()
+                        }
+                    }
+                } catch (_: Exception) {
+                } finally {
+                    try { conn?.disconnect() } catch (_: Exception) {}
+                }
+                if (running) try { Thread.sleep(10_000) } catch (_: InterruptedException) { return@Thread }
+            }
+        }.apply { isDaemon = true; start() }
+
+        fun stop() {
+            running = false
+            try { conn?.disconnect() } catch (_: Exception) {}
+            thread.interrupt()
         }
     }
 }

@@ -50,9 +50,13 @@
   </div>
 
   <div class="card" id="liveCard" style="display:none">
-    <h2>📷 Ostatni obraz z kamery</h2>
+    <h2>📷 Obraz z kamery <span id="liveBadge" style="color:#43a047;font-weight:400"></span></h2>
     <img class="photo" id="liveImg" alt="Podgląd kamery">
     <div class="cap" id="liveCap"></div>
+  </div>
+  <div class="card">
+    <button id="watchBtn" style="margin-top:0">▶️ Podgląd na żywo (zdjęcie co 10 s)</button>
+    <div class="cap" id="watchCap">Podgląd działa 5 min po włączeniu, żeby nie zużyć darmowego limitu wiadomości. Podczas ruchu zdjęcia przychodzą co 10 s same.</div>
   </div>
 
   <div class="card">
@@ -118,7 +122,7 @@ function render() {
   const now = Date.now();
   const big = document.getElementById('big');
   const motionAge = now - lastMotion;
-  const offline = !lastSeen || now - lastSeen > 6 * 60 * 1000;
+  const offline = !lastSeen || now - lastSeen > 15 * 60 * 1000;
   let cls, emoji, title, sub;
   if (lastMotion && motionAge < 90 * 1000) {
     cls = 'alarm'; emoji = '🚨'; title = 'PUŁAPKA WYWOŁANA!'; sub = 'Ruch ' + ago(lastMotion) + ' – telefon nagrywa';
@@ -154,7 +158,7 @@ function render() {
     lc.style.display = 'block';
   } else { lc.style.display = 'none'; }
 
-  const list = [...events.values()].filter(e => e.type !== 'alive' || e.msg !== 'Czuwam').sort((a, b) => b.t - a.t);
+  const list = [...events.values()].filter(e => e.type !== 'live' && (e.type !== 'alive' || e.msg !== 'Czuwam')).sort((a, b) => b.t - a.t);
   document.getElementById('lastMotion').textContent = lastMotion ? fmtDay(lastMotion) + ' (' + ago(lastMotion) + ')' : '—';
   document.getElementById('count').textContent = [...events.values()].filter(e => e.type === 'motion').length;
   document.getElementById('lastSeen').textContent = lastSeen ? ago(lastSeen) : '—';
@@ -205,7 +209,31 @@ document.getElementById('notifBtn').onclick = async () => {
   document.getElementById('notifBtn').textContent = p === 'granted' ? '🔔 Powiadomienia włączone (gdy strona jest otwarta)' : '🔕 Powiadomienia zablokowane';
 };
 
-loadHistory().then(connect);
+// ---- podgląd na żywo: strona pinguje kanał sterujący, telefon odsyła zdjęcie co 10 s ----
+let watchUntil = 0, pingTimer = null;
+function ping() {
+  if (Date.now() > watchUntil || document.hidden) { stopWatch(); return; }
+  fetch('https://ntfy.sh/' + TOPIC + '-ctl', { method: 'POST', body: 'watch' }).catch(() => {});
+}
+function startWatch() {
+  watchUntil = Date.now() + 5 * 60 * 1000;
+  clearInterval(pingTimer);
+  ping();
+  pingTimer = setInterval(ping, 20000);
+  renderWatch();
+}
+function stopWatch() { clearInterval(pingTimer); pingTimer = null; watchUntil = 0; renderWatch(); }
+function renderWatch() {
+  const on = pingTimer && Date.now() < watchUntil;
+  const left = Math.max(0, Math.ceil((watchUntil - Date.now()) / 60000));
+  document.getElementById('watchBtn').textContent = on ? '⏹️ Zatrzymaj podgląd na żywo (jeszcze ~' + left + ' min)' : '▶️ Podgląd na żywo (zdjęcie co 10 s)';
+  document.getElementById('liveBadge').textContent = on ? '● na żywo' : '';
+}
+document.getElementById('watchBtn').onclick = () => (pingTimer ? stopWatch() : startWatch());
+document.addEventListener('visibilitychange', () => { if (document.hidden) stopWatch(); });
+setInterval(renderWatch, 15000);
+
+loadHistory().then(connect).then(startWatch);
 for (const id of ['motionImg', 'liveImg']) {
   document.getElementById(id).onerror = ev => { badImg.add(ev.target.dataset.src); ev.target.dataset.src = ''; render(); };
 }

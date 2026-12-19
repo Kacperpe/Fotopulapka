@@ -70,7 +70,9 @@ class TrapService : LifecycleService() {
         private const val SEG_MS = 10_000L          // długość segmentu bufora (przed ruchem: 10–20 s)
         private const val POST_ROLL_MS = 60_000L    // nagrywamy jeszcze minutę po ostatnim ruchu
         private const val MAX_EVENT_MS = 600_000L   // maks. długość jednego klipu (potem kolejny)
-        private const val HEARTBEAT_MS = 120_000L
+        private const val HEARTBEAT_MS = 600_000L   // podgląd + bateria co 10 min
+        private const val PHOTO_EVERY_MS = 10_000L  // zdjęcie co 10 s podczas ruchu / oglądania strony
+        private const val WATCH_TIMEOUT_MS = 35_000L
         private val ioExecutor: ExecutorService = Executors.newSingleThreadExecutor()
         private const val CHANNEL = "trap"
         private const val NOTIF_ID = 1
@@ -121,6 +123,9 @@ class TrapService : LifecycleService() {
     private var lastNotifText = ""
     private var lastHeartbeat = 0L
     private var wasWatching = false
+    private var lastPhoto = 0L
+    @Volatile private var lastWatchPing = 0L
+    private var control: Notifier.ControlListener? = null
 
     @Volatile var armedAt = 0L
     @Volatile private var ignoreUntil = 0L
@@ -182,6 +187,7 @@ class TrapService : LifecycleService() {
 
         bindCamera()
         handler.post(ticker)
+        control = Notifier.ControlListener { lastWatchPing = SystemClock.elapsedRealtime() }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -191,6 +197,7 @@ class TrapService : LifecycleService() {
 
     override fun onDestroy() {
         handler.removeCallbacks(ticker)
+        control?.stop()
         if (eventActive) {
             finishEvent(false)
         } else {
@@ -351,8 +358,7 @@ class TrapService : LifecycleService() {
             eventWall = System.currentTimeMillis()
             eventSeconds = 0
             requestSnap("motion", "Wykryto ruch!")
-            handler.postDelayed({ if (eventActive) requestSnap("photo", "Zdjęcie 3 s po ruchu") }, 3_000)
-            handler.postDelayed({ if (eventActive) requestSnap("photo", "Zdjęcie 8 s po ruchu") }, 8_000)
+            lastPhoto = now
             if (torchOnRecord) {
                 setTorch(true)
                 ignoreUntil = now + 2000
@@ -496,6 +502,17 @@ class TrapService : LifecycleService() {
                 } else if (now - c.startMs >= SEG_MS) {
                     rotateSegment()
                 }
+            }
+        }
+        // zdjęcia co 10 s: podczas ruchu albo gdy ktoś ma otwartą stronę
+        if (cameraReady && now - lastPhoto >= PHOTO_EVERY_MS) {
+            if (eventActive) {
+                requestSnap("photo", "Ruch trwa (${eventSeconds}s)")
+                lastPhoto = now
+            } else if (now - lastWatchPing < WATCH_TIMEOUT_MS) {
+                requestSnap("live", if (armedAt != 0L) "Podgląd na żywo" else "Podgląd (pułapka rozbrojona)",
+                    ",\"battery\":${batteryPct()}")
+                lastPhoto = now
             }
         }
         val watching = armedAt != 0L && now >= armedAt && cameraReady
