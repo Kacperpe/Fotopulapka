@@ -1,0 +1,15 @@
+# Fotopułapka
+
+Aplikacja Android do łapania myszy na nagraniu: telefon stoi w kuchni, wykrywa ruch w kadrze
+i sam nagrywa krótkie klipy (z dźwiękiem) do `Filmy/Fotopulapka` w Galerii.
+
+## Użycie
+1. Zainstaluj `Fotopulapka.apk` z zakładki Releases, nadaj uprawnienia (kamera, mikrofon, powiadomienia).
+2. Podłącz telefon do ładowarki i ustaw go tak, by kadr obejmował podłogę/szafkę przy ścianie.
+3. Dotknij **Bateria: pozwól w tle** i zezwól (ważne na Xiaomi/Samsung/Huawei).
+4. **Uzbrój** – masz 15 s na wyjście z kadru. Po 20 s bez dotyku ekran ściemnia się na czerń.
+5. Działa całą noc: usługa pierwszoplanowa + wake lock, więc nagrywa nawet po zgaszeniu ekranu.
+   Rano lista klipów jest w aplikacji.
+
+Wskazówki: bez światła telefon widzi słabo – zostaw zapalone światło pod szafką/nocną lampkę
+albo włącz „Latarkę podczas nagrywania". Czułość reguluj suwakiem, podgląd „ruch: N" pomaga ją ustawić.
