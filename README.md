@@ -2,7 +2,7 @@
 
 Aplikacja Android do łapania myszy na nagraniu: telefon stoi w kuchni, po uzbrojeniu nagrywa
 non stop do krótkich segmentów w cache i kasuje to, w czym nic się nie dzieje. Gdy wykryje ruch,
-skleja do jednego klipu: **10–20 s przed ruchem + cały ruch + 20 s po ostatnim ruchu**
+skleja do jednego klipu: **10–20 s przed ruchem + cały ruch + 60 s po ostatnim ruchu**
 (z dźwiękiem) i zapisuje do `Filmy/Fotopulapka` w Galerii. Godzina w nazwie pliku to moment ruchu.
 
 ## Użycie
@@ -16,3 +16,8 @@ skleja do jednego klipu: **10–20 s przed ruchem + cały ruch + 20 s po ostatni
 
 Wskazówki: bez światła telefon widzi słabo – zostaw zapalone światło pod szafką/nocną lampkę
 albo włącz „Latarkę podczas nagrywania". Czułość reguluj suwakiem, podgląd „ruch: N" pomaga ją ustawić.
+
+## Podgląd na żywo
+Telefon wysyła zdarzenia (ruch, zapisany klip, „czuwam" co 2 min + bateria) na kanał ntfy.sh,
+a strona z folderu `web/` (Vercel) pokazuje w czasie rzeczywistym, czy pułapka została wywołana.
+Kanał można też zasubskrybować w aplikacji ntfy, żeby dostawać push na telefon.

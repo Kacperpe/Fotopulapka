@@ -62,8 +62,9 @@ class TrapService : LifecycleService() {
 
         const val ARM_DELAY_MS = 15_000L
         private const val SEG_MS = 10_000L          // długość segmentu bufora (przed ruchem: 10–20 s)
-        private const val POST_ROLL_MS = 20_000L    // ile czekamy po ostatnim ruchu
-        private const val MAX_EVENT_MS = 180_000L   // maks. długość jednego zdarzenia
+        private const val POST_ROLL_MS = 60_000L    // nagrywamy jeszcze minutę po ostatnim ruchu
+        private const val MAX_EVENT_MS = 600_000L   // maks. długość jednego klipu (potem kolejny)
+        private const val HEARTBEAT_MS = 120_000L
         private val ioExecutor: ExecutorService = Executors.newSingleThreadExecutor()
         private const val CHANNEL = "trap"
         private const val NOTIF_ID = 1
@@ -106,6 +107,8 @@ class TrapService : LifecycleService() {
     private var frameNo = 0
     private var consecutive = 0
     private var lastNotifText = ""
+    private var lastHeartbeat = 0L
+    private var wasWatching = false
 
     @Volatile var armedAt = 0L
     @Volatile private var ignoreUntil = 0L
@@ -185,6 +188,7 @@ class TrapService : LifecycleService() {
         try { provider?.unbindAll() } catch (_: Exception) {}
         analysisExecutor.shutdown()
         try { wakeLock?.let { if (it.isHeld) it.release() } } catch (_: Exception) {}
+        if (armedAt != 0L) Notifier.send("off", "Aplikacja zatrzymana")
         cameraReady = false
         armedAt = 0L
         instance = null
@@ -200,6 +204,8 @@ class TrapService : LifecycleService() {
     }
 
     fun disarm() {
+        if (armedAt != 0L) Notifier.send("off", "Pułapka rozbrojona")
+        wasWatching = false
         val wasEvent = eventActive
         armedAt = 0L
         if (wasEvent) {
@@ -315,6 +321,7 @@ class TrapService : LifecycleService() {
             eventStart = now
             eventWall = System.currentTimeMillis()
             eventSeconds = 0
+            Notifier.send("motion", "Wykryto ruch!")
             if (torchOnRecord) {
                 setTorch(true)
                 ignoreUntil = now + 2000
@@ -401,7 +408,11 @@ class TrapService : LifecycleService() {
                 if (files.isEmpty()) return@execute
                 val durUs = ClipMerger.merge(files, out)
                 val uri = saveToGallery(app, out, wall)
-                if (uri != null) EventLog.add(app, uri.toString(), wall, (durUs / 1_000_000).toInt())
+                if (uri != null) {
+                    val sec = (durUs / 1_000_000).toInt()
+                    EventLog.add(app, uri.toString(), wall, sec)
+                    Notifier.send("clip", "Zapisano klip ${sec}s", ",\"sec\":$sec,\"at\":$wall")
+                }
             } catch (e: Exception) {
                 lastError = "Błąd składania klipu: ${e.message}"
             } finally {
@@ -456,6 +467,14 @@ class TrapService : LifecycleService() {
                 }
             }
         }
+        val watching = armedAt != 0L && now >= armedAt && cameraReady
+        if (watching && (!wasWatching || now - lastHeartbeat > HEARTBEAT_MS)) {
+            val b = batteryPct()
+            Notifier.send("alive", if (!wasWatching) "Pułapka uzbrojona" else "Czuwam",
+                ",\"battery\":$b,\"clips\":${EventLog.all(this).size}")
+            lastHeartbeat = now
+        }
+        wasWatching = watching
         val text = statusText() + " • klipów: ${EventLog.all(this).size}"
         if (text != lastNotifText) {
             lastNotifText = text
@@ -489,6 +508,11 @@ class TrapService : LifecycleService() {
             .setContentIntent(pi)
             .build()
     }
+
+    private fun batteryPct(): Int = try {
+        val bm = getSystemService(Context.BATTERY_SERVICE) as android.os.BatteryManager
+        bm.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY)
+    } catch (_: Exception) { -1 }
 
     private fun hasPerm(p: String) =
         ContextCompat.checkSelfPermission(this, p) == PackageManager.PERMISSION_GRANTED

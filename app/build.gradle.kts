@@ -11,8 +11,8 @@ android {
         applicationId = "pl.kacperpe.fotopulapka"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = 3
+        versionName = "1.2"
     }
 
     // Stały klucz, żeby kolejne wersje APK instalowały się "na wierzch" bez odinstalowywania.

@@ -1,0 +1,174 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mysz – fotopułapka</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; background: #111418; color: #e8eaed; }
+  main { max-width: 560px; margin: 0 auto; padding: 24px 16px 48px; }
+  h1 { font-size: 20px; margin: 0 0 16px; font-weight: 600; }
+  .card { border-radius: 16px; padding: 22px; margin-bottom: 14px; background: #1b2027; border: 1px solid #2a313a; }
+  #big { text-align: center; transition: background .3s, border-color .3s; }
+  #big .emoji { font-size: 56px; line-height: 1; }
+  #big .title { font-size: 26px; font-weight: 700; margin-top: 10px; }
+  #big .sub { color: #9aa4af; margin-top: 6px; font-size: 15px; }
+  #big.alarm { background: #4a1414; border-color: #c62828; animation: pulse 1.2s infinite; }
+  #big.recent { background: #3a2a10; border-color: #b7791f; }
+  #big.ok { background: #12301f; border-color: #2e7d32; }
+  #big.off { background: #1b2027; }
+  @keyframes pulse { 50% { border-color: #ff5252; box-shadow: 0 0 24px #c6282888; } }
+  .row { display: flex; justify-content: space-between; gap: 12px; padding: 6px 0; font-size: 15px; }
+  .row span:first-child { color: #9aa4af; }
+  ul { list-style: none; padding: 0; margin: 0; }
+  li { padding: 10px 0; border-top: 1px solid #2a313a; display: flex; gap: 10px; font-size: 15px; }
+  li:first-child { border-top: 0; }
+  li time { color: #9aa4af; min-width: 92px; font-variant-numeric: tabular-nums; }
+  li.motion { color: #ff8a80; font-weight: 600; }
+  .conn { font-size: 13px; color: #9aa4af; text-align: center; margin-top: 8px; }
+  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: #757575; margin-right: 6px; vertical-align: middle; }
+  .dot.on { background: #43a047; }
+  button { background: #2a313a; color: #e8eaed; border: 0; border-radius: 10px; padding: 10px 14px; font-size: 14px; width: 100%; margin-top: 10px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>🐭 Fotopułapka – kuchnia</h1>
+
+  <div id="big" class="card off">
+    <div class="emoji" id="emoji">…</div>
+    <div class="title" id="title">Łączę…</div>
+    <div class="sub" id="sub"></div>
+  </div>
+
+  <div class="card">
+    <div class="row"><span>Ostatni ruch</span><span id="lastMotion">—</span></div>
+    <div class="row"><span>Ruchów w ostatnich 12 h</span><span id="count">0</span></div>
+    <div class="row"><span>Telefon ostatnio się odezwał</span><span id="lastSeen">—</span></div>
+    <div class="row"><span>Bateria telefonu</span><span id="battery">—</span></div>
+    <button id="notifBtn">🔔 Włącz powiadomienia w tej przeglądarce</button>
+  </div>
+
+  <div class="card">
+    <ul id="log"><li><time></time>Brak zdarzeń z ostatnich 12 h</li></ul>
+  </div>
+  <div class="conn"><span class="dot" id="dot"></span><span id="connText">łączenie…</span></div>
+</main>
+<script>
+const TOPIC = "fotopulapka-kp-4fc2db07147f037c";
+const events = new Map();      // id -> {type,msg,t,...}
+let lastMotion = 0, lastSeen = 0, lastState = null, battery = null, live = false, initialLoad = true;
+
+const fmtTime = t => new Date(t).toLocaleTimeString('pl-PL', {hour:'2-digit', minute:'2-digit', second:'2-digit'});
+const fmtDay = t => {
+  const d = new Date(t), now = new Date();
+  const same = d.toDateString() === now.toDateString();
+  return (same ? '' : d.toLocaleDateString('pl-PL', {day:'2-digit', month:'2-digit'}) + ' ') + fmtTime(t);
+};
+const ago = t => {
+  const s = Math.max(0, Math.round((Date.now() - t) / 1000));
+  if (s < 60) return s + ' s temu';
+  if (s < 3600) return Math.floor(s/60) + ' min temu';
+  return Math.floor(s/3600) + ' h ' + Math.floor((s%3600)/60) + ' min temu';
+};
+
+function handle(m) {
+  if (m.event !== 'message' || events.has(m.id)) return;
+  let d;
+  try { d = JSON.parse(m.message); } catch { d = { type: 'info', msg: m.message }; }
+  d.t = d.t || m.time * 1000;
+  events.set(m.id, d);
+  if (d.t > lastSeen) lastSeen = d.t;
+  if (d.type === 'motion' && d.t > lastMotion) {
+    lastMotion = d.t;
+    if (!initialLoad) alarm();
+  }
+  if (d.type === 'alive' || d.type === 'off') {
+    if (!lastState || d.t >= lastState.t) lastState = d;
+  }
+  if (typeof d.battery === 'number' && d.battery >= 0) battery = d;
+  render();
+}
+
+function alarm() {
+  if ('vibrate' in navigator) navigator.vibrate([300, 150, 300]);
+  if (window.Notification && Notification.permission === 'granted') {
+    try { new Notification('🐭 Fotopułapka', { body: 'Wykryto ruch w kuchni! ' + fmtTime(lastMotion) }); } catch {}
+  }
+}
+
+function render() {
+  const now = Date.now();
+  const big = document.getElementById('big');
+  const motionAge = now - lastMotion;
+  const offline = !lastSeen || now - lastSeen > 6 * 60 * 1000;
+  let cls, emoji, title, sub;
+  if (lastMotion && motionAge < 90 * 1000) {
+    cls = 'alarm'; emoji = '🚨'; title = 'PUŁAPKA WYWOŁANA!'; sub = 'Ruch ' + ago(lastMotion) + ' – telefon nagrywa';
+  } else if (lastState && lastState.type === 'off') {
+    cls = 'off'; emoji = '⏸️'; title = 'Pułapka wyłączona'; sub = lastState.msg + ' · ' + ago(lastState.t);
+  } else if (offline) {
+    cls = 'off'; emoji = '📵'; title = lastSeen ? 'Brak kontaktu z telefonem' : 'Czekam na telefon';
+    sub = lastSeen ? 'Ostatni sygnał ' + ago(lastSeen) + ' (brak internetu, bateria albo aplikacja zamknięta)' : 'Uzbrój pułapkę w aplikacji';
+  } else if (lastMotion && motionAge < 30 * 60 * 1000) {
+    cls = 'recent'; emoji = '🐭'; title = 'Był ruch!'; sub = 'Ostatni ' + ago(lastMotion) + ' · pułapka czuwa dalej';
+  } else {
+    cls = 'ok'; emoji = '👀'; title = 'Czuwa – spokój'; sub = 'Ostatni sygnał ' + ago(lastSeen);
+  }
+  big.className = 'card ' + cls;
+  document.getElementById('emoji').textContent = emoji;
+  document.getElementById('title').textContent = title;
+  document.getElementById('sub').textContent = sub;
+  document.title = (cls === 'alarm' ? '🚨 RUCH! – ' : '') + 'Mysz – fotopułapka';
+
+  const list = [...events.values()].filter(e => e.type !== 'alive' || e.msg !== 'Czuwam').sort((a, b) => b.t - a.t);
+  document.getElementById('lastMotion').textContent = lastMotion ? fmtDay(lastMotion) + ' (' + ago(lastMotion) + ')' : '—';
+  document.getElementById('count').textContent = [...events.values()].filter(e => e.type === 'motion').length;
+  document.getElementById('lastSeen').textContent = lastSeen ? ago(lastSeen) : '—';
+  document.getElementById('battery').textContent = battery ? battery.battery + '%' : '—';
+
+  const ul = document.getElementById('log');
+  ul.innerHTML = '';
+  if (!list.length) { ul.innerHTML = '<li><time></time>Brak zdarzeń z ostatnich 12 h</li>'; }
+  for (const e of list.slice(0, 60)) {
+    const li = document.createElement('li');
+    li.className = e.type;
+    const tm = document.createElement('time'); tm.textContent = fmtDay(e.t);
+    const icon = { motion: '🚨 ', clip: '🎬 ', alive: '✅ ', off: '⏸️ ' }[e.type] || '';
+    li.append(tm, document.createTextNode(icon + e.msg));
+    ul.append(li);
+  }
+  document.getElementById('dot').className = 'dot' + (live ? ' on' : '');
+  document.getElementById('connText').textContent = live ? 'na żywo' : 'łączenie…';
+}
+
+async function loadHistory() {
+  try {
+    const r = await fetch('https://ntfy.sh/' + TOPIC + '/json?poll=1&since=12h');
+    const txt = await r.text();
+    txt.split('\n').filter(Boolean).forEach(l => { try { handle(JSON.parse(l)); } catch {} });
+  } catch {}
+  initialLoad = false;
+  render();
+}
+
+function connect() {
+  const es = new EventSource('https://ntfy.sh/' + TOPIC + '/sse');
+  es.onopen = () => { live = true; render(); };
+  es.onmessage = ev => { try { handle(JSON.parse(ev.data)); } catch {} };
+  es.onerror = () => { live = false; render(); };
+}
+
+document.getElementById('notifBtn').onclick = async () => {
+  if (!window.Notification) { alert('Ta przeglądarka nie obsługuje powiadomień'); return; }
+  const p = await Notification.requestPermission();
+  document.getElementById('notifBtn').textContent = p === 'granted' ? '🔔 Powiadomienia włączone (gdy strona jest otwarta)' : '🔕 Powiadomienia zablokowane';
+};
+
+loadHistory().then(connect);
+setInterval(render, 5000);
+</script>
+</body>
+</html>
