@@ -14,6 +14,8 @@ skleja do jednego klipu: **10–20 s przed ruchem + cały ruch + 60 s po ostatni
    Rano lista klipów jest w aplikacji.
    Nagrywanie ciągłe grzeje telefon i zjada baterię – zostaw go na ładowarce, najlepiej w przewiewnym miejscu.
 
+Orientacja: **Auto** (wg położenia telefonu), **Pionowo** albo **Poziomo** – ekran aplikacji obraca się razem z wyborem, a nagrania zapisują się w tej orientacji.
+
 Wskazówki: bez światła telefon widzi słabo – zostaw zapalone światło pod szafką/nocną lampkę
 albo włącz „Latarkę podczas nagrywania". Czułość reguluj suwakiem, podgląd „ruch: N" pomaga ją ustawić.
 

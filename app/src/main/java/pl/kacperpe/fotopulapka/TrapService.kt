@@ -59,6 +59,8 @@ class TrapService : LifecycleService() {
         @Volatile var instance: TrapService? = null
         @Volatile var sensitivity = 6
         @Volatile var torchOnRecord = false
+        /** 0 = auto (wg czujnika), 1 = zawsze pionowo, 2 = zawsze poziomo */
+        @Volatile var orientMode = 0
 
         const val ARM_DELAY_MS = 15_000L
         private const val SEG_MS = 10_000L          // długość segmentu bufora (przed ruchem: 10–20 s)
@@ -88,6 +90,8 @@ class TrapService : LifecycleService() {
     private var videoCapture: VideoCapture<Recorder>? = null
     private var wakeLock: PowerManager.WakeLock? = null
     private var orientationListener: OrientationEventListener? = null
+    private var sensorRotation = Surface.ROTATION_0
+    private var lastLandscape = Surface.ROTATION_90
 
     private class Segment(val file: File) {
         var recording: Recording? = null
@@ -155,13 +159,16 @@ class TrapService : LifecycleService() {
         orientationListener = object : OrientationEventListener(this) {
             override fun onOrientationChanged(o: Int) {
                 if (o == ORIENTATION_UNKNOWN) return
-                val r = when {
+                sensorRotation = when {
                     o >= 315 || o < 45 -> Surface.ROTATION_0
                     o < 135 -> Surface.ROTATION_270
                     o < 225 -> Surface.ROTATION_180
                     else -> Surface.ROTATION_90
                 }
-                videoCapture?.targetRotation = r
+                if (sensorRotation == Surface.ROTATION_90 || sensorRotation == Surface.ROTATION_270) {
+                    lastLandscape = sensorRotation
+                }
+                applyRotation()
             }
         }.also { if (it.canDetectOrientation()) it.enable() }
 
@@ -227,6 +234,16 @@ class TrapService : LifecycleService() {
 
     fun isArmed(): Boolean = armedAt != 0L
 
+    /** Orientacja zapisu wideo – zmiana działa od następnego segmentu. */
+    fun applyRotation() {
+        val r = when (orientMode) {
+            1 -> Surface.ROTATION_0
+            2 -> lastLandscape
+            else -> sensorRotation
+        }
+        videoCapture?.targetRotation = r
+    }
+
     fun statusText(): String {
         lastError?.let { return it }
         if (!cameraReady) return "Uruchamiam kamerę…"
@@ -277,6 +294,7 @@ class TrapService : LifecycleService() {
                 camera = p.bindToLifecycle(this, CameraSelector.DEFAULT_BACK_CAMERA, pv, vc, analysis)
                 preview = pv
                 videoCapture = vc
+                applyRotation()
                 cameraReady = true
             } catch (e: Exception) {
                 lastError = "Błąd kamery: ${e.message}"

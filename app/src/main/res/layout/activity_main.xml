@@ -40,6 +40,40 @@
             android:layout_height="wrap_content"
             android:text="Latarka podczas nagrywania (rozjaśnia, ale może spłoszyć)" />
 
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:text="Orientacja nagrania" />
+
+        <RadioGroup
+            android:id="@+id/orientGroup"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal">
+
+            <RadioButton
+                android:id="@+id/orientAuto"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="Auto" />
+
+            <RadioButton
+                android:id="@+id/orientPortrait"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="Pionowo" />
+
+            <RadioButton
+                android:id="@+id/orientLandscape"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="Poziomo" />
+        </RadioGroup>
+
         <Button
             android:id="@+id/armButton"
             android:layout_width="match_parent"

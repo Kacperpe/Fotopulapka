@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
@@ -20,6 +21,7 @@ import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.ListView
+import android.widget.RadioGroup
 import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
@@ -68,6 +70,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        batteryAsked = savedInstanceState?.getBoolean("batteryAsked") ?: false
         setContentView(R.layout.activity_main)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
@@ -93,6 +96,28 @@ class MainActivity : AppCompatActivity() {
         val prefs = getSharedPreferences("settings", Context.MODE_PRIVATE)
         TrapService.sensitivity = prefs.getInt("sens", 6)
         TrapService.torchOnRecord = prefs.getBoolean("torch", false)
+        TrapService.orientMode = prefs.getInt("orient", 0)
+        applyScreenOrientation()
+        val orientGroup = findViewById<RadioGroup>(R.id.orientGroup)
+        orientGroup.check(
+            when (TrapService.orientMode) {
+                1 -> R.id.orientPortrait
+                2 -> R.id.orientLandscape
+                else -> R.id.orientAuto
+            }
+        )
+        orientGroup.setOnCheckedChangeListener { _, id ->
+            val mode = when (id) {
+                R.id.orientPortrait -> 1
+                R.id.orientLandscape -> 2
+                else -> 0
+            }
+            if (mode == TrapService.orientMode) return@setOnCheckedChangeListener
+            TrapService.orientMode = mode
+            prefs.edit().putInt("orient", mode).apply()
+            TrapService.instance?.applyRotation()
+            applyScreenOrientation()
+        }
         sensBar.progress = TrapService.sensitivity - 1
         torchSwitch.isChecked = TrapService.torchOnRecord
         updateSensLabel()
@@ -151,6 +176,11 @@ class MainActivity : AppCompatActivity() {
 
         lastTouch = SystemClock.elapsedRealtime()
         requestPermsAndStart()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean("batteryAsked", batteryAsked)
     }
 
     override fun onStart() {
@@ -223,6 +253,16 @@ class MainActivity : AppCompatActivity() {
     }
 
     // ---------- UI ----------
+
+    /** Ekran obraca się razem z wybraną orientacją nagrania. */
+    private fun applyScreenOrientation() {
+        val want = when (TrapService.orientMode) {
+            1 -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+            2 -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            else -> ActivityInfo.SCREEN_ORIENTATION_FULL_USER
+        }
+        if (requestedOrientation != want) requestedOrientation = want
+    }
 
     private fun updateSensLabel() {
         sensLabel.text = "Czułość: ${TrapService.sensitivity}/10 (wyżej = łapie mniejsze ruchy, ale więcej fałszywych alarmów)"
