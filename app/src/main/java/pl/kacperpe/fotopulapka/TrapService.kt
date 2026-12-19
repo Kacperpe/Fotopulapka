@@ -41,7 +41,11 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleService
+import android.graphics.Bitmap
+import android.graphics.Matrix
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.util.concurrent.atomic.AtomicReference
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -88,6 +92,10 @@ class TrapService : LifecycleService() {
     private var camera: Camera? = null
     private var preview: Preview? = null
     private var videoCapture: VideoCapture<Recorder>? = null
+    private var imageAnalysis: ImageAnalysis? = null
+
+    private class Snap(val type: String, val msg: String, val extra: String)
+    private val snapRequest = AtomicReference<Snap?>(null)
     private var wakeLock: PowerManager.WakeLock? = null
     private var orientationListener: OrientationEventListener? = null
     private var sensorRotation = Surface.ROTATION_0
@@ -242,6 +250,7 @@ class TrapService : LifecycleService() {
             else -> sensorRotation
         }
         videoCapture?.targetRotation = r
+        imageAnalysis?.targetRotation = r
     }
 
     fun statusText(): String {
@@ -289,6 +298,7 @@ class TrapService : LifecycleService() {
                     .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                     .build()
                 analysis.setAnalyzer(analysisExecutor) { image -> analyze(image) }
+                imageAnalysis = analysis
 
                 p.unbindAll()
                 camera = p.bindToLifecycle(this, CameraSelector.DEFAULT_BACK_CAMERA, pv, vc, analysis)
@@ -305,6 +315,7 @@ class TrapService : LifecycleService() {
     private fun analyze(image: ImageProxy) {
         try {
             frameNo++
+            snapRequest.getAndSet(null)?.let { takeSnapshot(image, it) }
             if (frameNo % 2 != 0) return
             val s = sensitivity
             val threshold = 32f - 2.6f * s
@@ -339,7 +350,9 @@ class TrapService : LifecycleService() {
             eventStart = now
             eventWall = System.currentTimeMillis()
             eventSeconds = 0
-            Notifier.send("motion", "Wykryto ruch!")
+            requestSnap("motion", "Wykryto ruch!")
+            handler.postDelayed({ if (eventActive) requestSnap("photo", "Zdjęcie 3 s po ruchu") }, 3_000)
+            handler.postDelayed({ if (eventActive) requestSnap("photo", "Zdjęcie 8 s po ruchu") }, 8_000)
             if (torchOnRecord) {
                 setTorch(true)
                 ignoreUntil = now + 2000
@@ -488,7 +501,7 @@ class TrapService : LifecycleService() {
         val watching = armedAt != 0L && now >= armedAt && cameraReady
         if (watching && (!wasWatching || now - lastHeartbeat > HEARTBEAT_MS)) {
             val b = batteryPct()
-            Notifier.send("alive", if (!wasWatching) "Pułapka uzbrojona" else "Czuwam",
+            requestSnap("alive", if (!wasWatching) "Pułapka uzbrojona" else "Czuwam",
                 ",\"battery\":$b,\"clips\":${EventLog.all(this).size}")
             lastHeartbeat = now
         }
@@ -525,6 +538,34 @@ class TrapService : LifecycleService() {
             .setOnlyAlertOnce(true)
             .setContentIntent(pi)
             .build()
+    }
+
+    // ---------- zdjęcia na stronę ----------
+
+    private fun requestSnap(type: String, msg: String, extra: String = "") {
+        // ruch ma pierwszeństwo – nie nadpisuj zdjęcia ruchu zwykłym podglądem
+        val pending = snapRequest.get()
+        if (pending != null && pending.type == "motion" && type != "motion") return
+        snapRequest.set(Snap(type, msg, extra))
+    }
+
+    private fun takeSnapshot(image: ImageProxy, s: Snap) {
+        try {
+            var bmp = image.toBitmap()
+            val rot = image.imageInfo.rotationDegrees
+            if (rot != 0) {
+                val m = Matrix().apply { postRotate(rot.toFloat()) }
+                val r = Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, m, true)
+                if (r !== bmp) bmp.recycle()
+                bmp = r
+            }
+            val out = ByteArrayOutputStream()
+            bmp.compress(Bitmap.CompressFormat.JPEG, 75, out)
+            bmp.recycle()
+            Notifier.sendImage(s.type, s.msg, out.toByteArray(), s.extra)
+        } catch (e: Exception) {
+            Notifier.send(s.type, s.msg, s.extra)
+        }
     }
 
     private fun batteryPct(): Int = try {

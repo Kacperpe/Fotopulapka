@@ -30,6 +30,11 @@
   .conn { font-size: 13px; color: #9aa4af; text-align: center; margin-top: 8px; }
   .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: #757575; margin-right: 6px; vertical-align: middle; }
   .dot.on { background: #43a047; }
+  .photo { width: 100%; border-radius: 12px; display: block; background: #000; margin-top: 12px; }
+  #big .photo { margin-top: 16px; }
+  .cap { color: #9aa4af; font-size: 13px; margin-top: 8px; }
+  h2 { font-size: 15px; margin: 0 0 4px; font-weight: 600; }
+  li img { width: 64px; height: 48px; object-fit: cover; border-radius: 6px; margin-left: auto; cursor: pointer; }
   button { background: #2a313a; color: #e8eaed; border: 0; border-radius: 10px; padding: 10px 14px; font-size: 14px; width: 100%; margin-top: 10px; }
 </style>
 </head>
@@ -41,6 +46,13 @@
     <div class="emoji" id="emoji">…</div>
     <div class="title" id="title">Łączę…</div>
     <div class="sub" id="sub"></div>
+    <img class="photo" id="motionImg" alt="Zdjęcie z ruchu" style="display:none">
+  </div>
+
+  <div class="card" id="liveCard" style="display:none">
+    <h2>📷 Ostatni obraz z kamery</h2>
+    <img class="photo" id="liveImg" alt="Podgląd kamery">
+    <div class="cap" id="liveCap"></div>
   </div>
 
   <div class="card">
@@ -52,12 +64,14 @@
   </div>
 
   <div class="card">
+    <h2>Zdarzenia (zdjęcia trzymane są 3 h)</h2>
     <ul id="log"><li><time></time>Brak zdarzeń z ostatnich 12 h</li></ul>
   </div>
   <div class="conn"><span class="dot" id="dot"></span><span id="connText">łączenie…</span></div>
 </main>
 <script>
 const TOPIC = "fotopulapka-kp-4fc2db07147f037c";
+const badImg = new Set();
 const events = new Map();      // id -> {type,msg,t,...}
 let lastMotion = 0, lastSeen = 0, lastState = null, battery = null, live = false, initialLoad = true;
 
@@ -79,6 +93,7 @@ function handle(m) {
   let d;
   try { d = JSON.parse(m.message); } catch { d = { type: 'info', msg: m.message }; }
   d.t = d.t || m.time * 1000;
+  if (m.attachment && m.attachment.url) d.img = m.attachment.url;
   events.set(m.id, d);
   if (d.t > lastSeen) lastSeen = d.t;
   if (d.type === 'motion' && d.t > lastMotion) {
@@ -123,6 +138,22 @@ function render() {
   document.getElementById('sub').textContent = sub;
   document.title = (cls === 'alarm' ? '🚨 RUCH! – ' : '') + 'Mysz – fotopułapka';
 
+  const all = [...events.values()].sort((a, b) => b.t - a.t);
+  const latestImg = all.find(e => e.img && !badImg.has(e.img));
+  const motionWithImg = all.find(e => e.img && !badImg.has(e.img) && (e.type === 'motion' || e.type === 'photo'));
+  const mi = document.getElementById('motionImg');
+  if ((cls === 'alarm' || cls === 'recent') && motionWithImg && motionWithImg.t >= lastMotion - 1000) {
+    if (mi.dataset.src !== motionWithImg.img) { mi.src = motionWithImg.img; mi.dataset.src = motionWithImg.img; }
+    mi.style.display = 'block';
+  } else { mi.style.display = 'none'; }
+  const lc = document.getElementById('liveCard');
+  if (latestImg) {
+    const li = document.getElementById('liveImg');
+    if (li.dataset.src !== latestImg.img) { li.src = latestImg.img; li.dataset.src = latestImg.img; }
+    document.getElementById('liveCap').textContent = fmtDay(latestImg.t) + ' (' + ago(latestImg.t) + ') · ' + latestImg.msg;
+    lc.style.display = 'block';
+  } else { lc.style.display = 'none'; }
+
   const list = [...events.values()].filter(e => e.type !== 'alive' || e.msg !== 'Czuwam').sort((a, b) => b.t - a.t);
   document.getElementById('lastMotion').textContent = lastMotion ? fmtDay(lastMotion) + ' (' + ago(lastMotion) + ')' : '—';
   document.getElementById('count').textContent = [...events.values()].filter(e => e.type === 'motion').length;
@@ -136,8 +167,15 @@ function render() {
     const li = document.createElement('li');
     li.className = e.type;
     const tm = document.createElement('time'); tm.textContent = fmtDay(e.t);
-    const icon = { motion: '🚨 ', clip: '🎬 ', alive: '✅ ', off: '⏸️ ' }[e.type] || '';
+    const icon = { motion: '🚨 ', photo: '📸 ', clip: '🎬 ', alive: '✅ ', off: '⏸️ ' }[e.type] || '';
     li.append(tm, document.createTextNode(icon + e.msg));
+    if (e.img) {
+      const im = document.createElement('img');
+      im.src = e.img; im.loading = 'lazy'; im.alt = '';
+      im.onerror = () => { badImg.add(e.img); im.remove(); };
+      im.onclick = () => window.open(e.img, '_blank');
+      li.append(im);
+    }
     ul.append(li);
   }
   document.getElementById('dot').className = 'dot' + (live ? ' on' : '');
@@ -168,6 +206,9 @@ document.getElementById('notifBtn').onclick = async () => {
 };
 
 loadHistory().then(connect);
+for (const id of ['motionImg', 'liveImg']) {
+  document.getElementById(id).onerror = ev => { badImg.add(ev.target.dataset.src); ev.target.dataset.src = ''; render(); };
+}
 setInterval(render, 5000);
 </script>
 </body>
